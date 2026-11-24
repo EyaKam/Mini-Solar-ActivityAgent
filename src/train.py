@@ -4,26 +4,28 @@ Contract
     train(model, train_loader, val_loader, config, options) -> path of the saved checkpoint
     evaluate(model, loader, threshold) -> dict of metrics (same formulas as eval.py)
 
-What it does
-    1. trains on folds 1 to 4 (train split), using the batch key chosen with --input (aia or hmi),
-    2. after each epoch scores the validation fold,
-    3. keeps the final epoch (--select last, default) or the best one (--select best),
-    4. writes the predictions to results/preds/<input>_cnn_fold<k>_validation.csv (columns id, prob).
+Imbalance strategies (about 6% of training samples are positive); compare them on fold 0 and log each in results.csv
+    --imbalance weight     weighted BCE, positives weighted by negatives/positives (default)
+    --imbalance focal      focal loss (gamma 2), no weight: hard examples count more
+    --imbalance oversample balanced sampling: each batch draws positives and negatives equally, plain BCE
+
+Model choice
+    --arch cnn       small CNN from scratch (step 4)
+    --arch resnet18  ResNet-18, --pretrained for ImageNet weights (the encoder for fusion)
 
 Leakage rule
-    --select best chooses the epoch using the validation fold. That is fine for fold 0 only if the
-    score is reported as optimistic. For folds 1 to 4 it leaks into the fusion model, so use --select last
-    (the default) for every run that feeds fusion.
+    --select last (default) keeps the final epoch. --select best picks the epoch on validation: optimistic,
+    and for folds 1 to 4 it leaks into the fusion model. Use last for every run that feeds fusion.
 
-Class imbalance
-    The loss weights positives by (negatives / positives), about 15 here. The threshold is NOT tuned here;
-    eval.py picks it on validation.
+Output name
+    <input>_<arch>_<strategy>_fold<k>, with the parts left out when they are the default:
+    aia_cnn_fold0 for the default run, aia_cnn_focal_fold0, aia_resnet18_oversample_fold0, ...
+    eval.py scores each name: python src/eval.py --name <name> --val-fold <k>
 
 Run (from the repo root)
-    python src/train.py --input aia                       # fold 0, official validation
+    python src/train.py --input aia                       # official fold 0, default settings
+    python src/train.py --input aia --imbalance focal     # one strategy to compare
     python src/train.py --input aia --val-fold 1          # out-of-fold run
-    python src/train.py --input aia --all-folds           # five runs, one after the other
-    python src/eval.py --name aia_cnn_fold0
 """
 import argparse
 import copy
@@ -35,14 +37,48 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "data"))
 sys.path.insert(0, os.path.join(HERE, "models"))
-from dataset import load_config, make_loader  # noqa: E402
+from dataset import SolarDataset, load_config, make_loader  # noqa: E402
 from eval import best_threshold, metrics  # noqa: E402
 from cnn import build_model  # noqa: E402
+
+
+class FocalLoss(nn.Module):
+    """Focal loss on logits: (1 - p_t)^gamma * BCE. Easy samples (p_t near 1) contribute little."""
+
+    def __init__(self, gamma: float = 2.0):
+        super().__init__()
+        self.gamma = gamma
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        bce = nn.functional.binary_cross_entropy_with_logits(logits, targets, reduction="none")
+        p = torch.sigmoid(logits)
+        p_t = p * targets + (1 - p) * (1 - targets)
+        return ((1 - p_t) ** self.gamma * bce).mean()
+
+
+def make_train_loader(config: dict, data_root: str, imbalance: str) -> DataLoader:
+    """Training loader. For 'oversample' the batches are drawn with balanced probability."""
+    if imbalance != "oversample":
+        return make_loader(config, "train", data_root=data_root)
+    dataset = SolarDataset(config, "train", augment=True, data_root=data_root)
+    labels = dataset.labels
+    class_count = np.array([max(int((labels == 0).sum()), 1), max(int((labels == 1).sum()), 1)])
+    weights = torch.tensor(1.0 / class_count[labels.astype(int)], dtype=torch.double)
+    sampler = WeightedRandomSampler(weights, num_samples=len(dataset), replacement=True)
+    return DataLoader(dataset, batch_size=int(config["batch_size"]), sampler=sampler,
+                      num_workers=int(config["num_workers"]), drop_last=False)
+
+
+def model_name(args, fold: int) -> str:
+    arch = "" if args.arch == "cnn" else f"_{args.arch}"
+    strategy = "" if args.imbalance == "weight" else f"_{args.imbalance}"
+    return f"{args.input}_cnn{arch}{strategy}_fold{fold}"
 
 
 @torch.no_grad()
@@ -82,14 +118,19 @@ def train_one_epoch(model, loader, loss_fn, optimizer, device: str, input_name: 
 
 def train(model, train_loader, val_loader, config: dict, options: dict) -> str:
     """Contract function. Returns the checkpoint path. Writes validation predictions as a side effect."""
-    device, input_name, fold = options["device"], options["input"], options["val_fold"]
+    device, input_name, fold, name = options["device"], options["input"], options["val_fold"], options["name"]
     labels = train_loader.dataset.labels
     n_pos, n_neg = int(labels.sum()), int(len(labels) - labels.sum())
-    print(f"\n=== {input_name} | fold {fold} left out | train {len(labels)} ({n_pos} positives) | "
+    print(f"\n=== {name} | fold {fold} left out | train {len(labels)} ({n_pos} positives) | "
           f"validation {len(val_loader.dataset)} | device {device} ===", flush=True)
 
     model = model.to(device)
-    loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(n_neg / max(n_pos, 1), device=device))
+    if options["imbalance"] == "focal":
+        loss_fn = FocalLoss(gamma=2.0)
+    elif options["imbalance"] == "weight":
+        loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(n_neg / max(n_pos, 1), device=device))
+    else:  # oversample: the sampler already balances the classes
+        loss_fn = nn.BCEWithLogitsLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=options["lr"], weight_decay=options["weight_decay"])
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=options["epochs"])
 
@@ -110,12 +151,12 @@ def train(model, train_loader, val_loader, config: dict, options: dict) -> str:
     print(f"kept epoch {best['epoch']} (validation TSS {best['TSS']:.3f}, selection: {options['select']})")
 
     os.makedirs(options["models_dir"], exist_ok=True)
-    ckpt = os.path.join(options["models_dir"], f"{input_name}_cnn_fold{fold}.pt")
+    ckpt = os.path.join(options["models_dir"], f"{name}.pt")
     torch.save(best["state"], ckpt)
 
     table = predict(model, val_loader, device, input_name)[["id", "prob"]]
-    out = os.path.join(options["preds_dir"], f"{input_name}_cnn_fold{fold}_validation.csv")
     os.makedirs(options["preds_dir"], exist_ok=True)
+    out = os.path.join(options["preds_dir"], f"{name}_validation.csv")
     table.to_csv(out, index=False)
     print(f"wrote {out} ({len(table)} rows)", flush=True)
     return ckpt
@@ -128,29 +169,33 @@ def run_fold(config: dict, fold: int, args, device: str) -> None:
     torch.manual_seed(int(config["seed"]) + fold)
     np.random.seed(int(config["seed"]) + fold)
 
-    train_loader = make_loader(config, "train", data_root=args.data_root)
+    train_loader = make_train_loader(config, args.data_root, args.imbalance)
     val_loader = make_loader(config, "validation", data_root=args.data_root)
-    model = build_model(args.input, config, width=args.width)
+    model = build_model(args.input, config, arch=args.arch, width=args.width, pretrained=args.pretrained)
+    name = model_name(args, fold)
     options = {
-        "device": device, "input": args.input, "val_fold": fold, "epochs": args.epochs,
-        "lr": args.lr, "weight_decay": args.weight_decay, "select": args.select,
+        "device": device, "input": args.input, "val_fold": fold, "name": name,
+        "imbalance": args.imbalance, "epochs": args.epochs, "lr": args.lr,
+        "weight_decay": args.weight_decay, "select": args.select,
         "models_dir": args.models_dir, "preds_dir": config.get("preds_dir", "results/preds"),
     }
     train(model, train_loader, val_loader, config, options)
 
     if args.with_test:  # end of the project only, by agreement
         test_loader = make_loader(config, "test", data_root=args.data_root)
-        ckpt = os.path.join(args.models_dir, f"{args.input}_cnn_fold{fold}.pt")
-        model.load_state_dict(torch.load(ckpt, map_location=device))
+        model.load_state_dict(torch.load(os.path.join(args.models_dir, f"{name}.pt"), map_location=device))
         table = predict(model, test_loader, device, args.input)[["id", "prob"]]
-        out = os.path.join(options["preds_dir"], f"{args.input}_cnn_fold{fold}_test.csv")
+        out = os.path.join(options["preds_dir"], f"{name}_test.csv")
         table.to_csv(out, index=False)
         print(f"wrote {out} ({len(table)} rows)", flush=True)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train an image CNN (AIA or HMI) and write its predictions.")
+    parser = argparse.ArgumentParser(description="Train an image model (AIA or HMI) and write its predictions.")
     parser.add_argument("--input", choices=["aia", "hmi"], required=True)
+    parser.add_argument("--arch", choices=["cnn", "resnet18"], default="cnn")
+    parser.add_argument("--pretrained", action="store_true", help="ImageNet weights (resnet18 only)")
+    parser.add_argument("--imbalance", choices=["weight", "focal", "oversample"], default="weight")
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--data-root", default=None)
     parser.add_argument("--val-fold", type=int, default=None, help="fold left out (default: val_fold of the config)")
@@ -174,7 +219,7 @@ def main() -> None:
         folds = [args.val_fold if args.val_fold is not None else int(config["val_fold"])]
     for fold in folds:
         run_fold(config, fold, args, device)
-    print(f"\nnext: python src/eval.py --name {args.input}_cnn_fold{folds[0]}")
+    print(f"\nnext: python src/eval.py --name {model_name(args, folds[0])} --val-fold {folds[0]}")
 
 
 if __name__ == "__main__":

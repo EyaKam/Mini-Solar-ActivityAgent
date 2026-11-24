@@ -155,6 +155,9 @@ def main() -> None:
     parser.add_argument("--with-test", action="store_true", help="also score results/preds/<name>_test.csv with the validation threshold")
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--val-fold", type=int, default=None,
+                        help="fold the predictions were made for (default: val_fold of the config; "
+                             "use 1 to 4 to score out-of-fold predictions for fusion)")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
@@ -165,10 +168,11 @@ def main() -> None:
     splits = pd.read_csv(config["splits_file"], dtype={"ar": str})
     preds_dir = config.get("preds_dir", "results/preds")
     results_file = config.get("results_file", "results/results.csv")
+    fold = args.val_fold if args.val_fold is not None else int(config["val_fold"])
 
     validation = load_predictions(os.path.join(preds_dir, f"{args.name}_validation.csv"), splits)
-    assert (validation.split == "train").all() and (validation.fold == int(config["val_fold"])).all(), \
-        "the validation file contains samples that are not in the validation fold"
+    assert (validation.split == "train").all() and (validation.fold == fold).all(), \
+        "the validation file contains samples that are not in the fold given by --val-fold"
     threshold = best_threshold(validation.y.to_numpy(), validation.prob.to_numpy())
     result = score(validation, threshold)
     show(args.name, "validation", result); save(results_file, args.name, "validation", result)
