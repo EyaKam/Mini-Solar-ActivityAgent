@@ -34,6 +34,7 @@ python src/data/prepare_aia.py    # -> results/index.csv, results/norm_stats.jso
 | CNN AIA — sur-échantillonnage | Eya | `python src/train.py --input aia --imbalance oversample` | fold 0 : 0.60 |
 | Encodeur AIA — ResNet-18 | Eya | `python src/train.py --input aia --arch resnet18 --pretrained --all-folds` | 0.55 |
 | **B** — encodeur HMI, ResNet-18 | Amal | `python src/train.py --input hmi --arch resnet18 --pretrained --all-folds --epochs 6 --lr 1e-4` | 0.56 |
+| **C** — fusion précoce (HMI + AIA, 3 canaux) | Amal | `python src/train.py --input both --all-folds` | 0.61 |
 
 Notation de chaque fold (k = 0 à 4) :
 ```bash
@@ -70,6 +71,6 @@ Pour HMI, 20 epochs à lr 1e-3 surapprenaient (loss d'entraînement → 0.25, TS
 ## Reste à faire
 
 - [x] Modèle A sur les folds 1 à 4
-- [ ] Modèle C — fusion précoce (HMI + AIA empilés en 3 canaux)
+- [x] Modèle C — fusion précoce (HMI + AIA empilés en 3 canaux)
 - [ ] Modèle D — fusion par attention entre les deux encodeurs (semaine 4)
 - [ ] Évaluation sur le test, Grad-CAM, démo Gradio (semaines 5 et 6)
