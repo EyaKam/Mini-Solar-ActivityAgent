@@ -72,8 +72,14 @@ class ResNet18Classifier(nn.Module):
 
 
 def build_model(input_name: str, config: dict, arch: str = "cnn", width: int = 16, pretrained: bool = False) -> nn.Module:
-    """input_name is 'aia' or 'hmi'; arch is 'cnn' or 'resnet18'."""
-    channels = {"aia": config["aia_channels"], "hmi": config["hmi_channels"]}[input_name]
+    """input_name is 'aia', 'hmi', or 'both' (model C, early fusion: HMI + AIA stacked as channels);
+    arch is 'cnn' or 'resnet18'."""
+    by_name = {
+        "aia": config["aia_channels"],
+        "hmi": config["hmi_channels"],
+        "both": list(config["hmi_channels"]) + list(config["aia_channels"]),
+    }
+    channels = by_name[input_name]
     if arch == "cnn":
         return SmallCNN(in_channels=len(channels), width=width)
     if arch == "resnet18":

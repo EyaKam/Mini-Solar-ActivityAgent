@@ -13,6 +13,12 @@ Model choice
     --arch cnn       small CNN from scratch (step 4)
     --arch resnet18  ResNet-18, --pretrained for ImageNet weights (the encoder for fusion)
 
+Input
+    --input aia    AIA channels only (94, 131)
+    --input hmi    HMI magnetogram only
+    --input both   model C, early fusion: HMI + AIA stacked as one tensor (1 + 2 = 3 channels),
+                   fed to the same single-branch architecture as aia/hmi
+
 Leakage rule
     --select last (default) keeps the final epoch. --select best picks the epoch on validation: optimistic,
     and for folds 1 to 4 it leaks into the fusion model. Use last for every run that feeds fusion.
@@ -75,6 +81,14 @@ def make_train_loader(config: dict, data_root: str, imbalance: str) -> DataLoade
                       num_workers=int(config["num_workers"]), drop_last=False)
 
 
+def get_input(batch: dict, input_name: str) -> torch.Tensor:
+    """The tensor a model reads for this batch. 'both' stacks HMI then AIA on the channel axis
+    (1 + 2 = 3 channels): early fusion, model C."""
+    if input_name == "both":
+        return torch.cat([batch["hmi"], batch["aia"]], dim=1)
+    return batch[input_name]
+
+
 def model_name(args, fold: int) -> str:
     arch = "" if args.arch == "cnn" else f"_{args.arch}"
     strategy = "" if args.imbalance == "weight" else f"_{args.imbalance}"
@@ -86,7 +100,7 @@ def predict(model: nn.Module, loader, device: str, input_name: str) -> pd.DataFr
     model.eval()
     ids, probs, labels = [], [], []
     for batch in loader:
-        logits = model(batch[input_name].to(device))
+        logits = model(get_input(batch, input_name).to(device))
         probs.append(torch.sigmoid(logits).cpu().numpy())
         labels.append(batch["label"].numpy())
         ids.extend(batch["id"])
@@ -106,7 +120,7 @@ def train_one_epoch(model, loader, loss_fn, optimizer, device: str, input_name: 
     for step, batch in enumerate(loader, 1):
         if step == 1 or step % 50 == 0:
             print(f"    batch {step}/{len(loader)} | {time.time() - started:.0f}s", flush=True)
-        x, y = batch[input_name].to(device), batch["label"].to(device)
+        x, y = get_input(batch, input_name).to(device), batch["label"].to(device)
         optimizer.zero_grad()
         loss = loss_fn(model(x), y)
         loss.backward()
@@ -192,7 +206,8 @@ def run_fold(config: dict, fold: int, args, device: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train an image model (AIA or HMI) and write its predictions.")
-    parser.add_argument("--input", choices=["aia", "hmi"], required=True)
+    parser.add_argument("--input", choices=["aia", "hmi", "both"], required=True,
+                        help="both = model C, early fusion (HMI + AIA stacked as 3 channels)")
     parser.add_argument("--arch", choices=["cnn", "resnet18"], default="cnn")
     parser.add_argument("--pretrained", action="store_true", help="ImageNet weights (resnet18 only)")
     parser.add_argument("--imbalance", choices=["weight", "focal", "oversample"], default="weight")
