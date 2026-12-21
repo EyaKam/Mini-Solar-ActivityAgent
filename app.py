@@ -338,22 +338,74 @@ def extraire_stats(norm_stats: dict, canaux: list):
     return moyennes, ecarts
 
 
-def trouver_image_echantillon(chemin_relatif: str):
-    """Trouve le fichier image d'un echantillon du dataset, sans supposer son extension."""
+# Dans SDOBenchmark, un echantillon n'est PAS une image : c'est un dossier contenant
+# 4 pas de temps x 10 canaux, nommes <horodatage>__<canal>.jpg
+#   2012-01-01T070600__magnetogram.jpg   (le plus ancien)
+#   2012-01-01T185600__magnetogram.jpg   (le plus recent, juste avant l'instant predit)
+# Le modele ne prend qu'un pas de temps. Lequel ? L'usage est le dernier (le plus proche
+# de l'instant a predire), mais on ne devine pas : --check essaie les quatre et garde
+# celui qui reproduit les probabilites deja enregistrees.
+
+PAS_DE_TEMPS = -1   # -1 = le plus recent | 0,1,2 = les precedents
+
+
+def pas_de_temps_disponibles(dossier: Path, canal: str):
+    """Liste les horodatages presents pour un canal donne, du plus ancien au plus recent."""
+    fichiers = sorted(dossier.glob(f"*__{canal}.*"))
+    return [f.name.split("__")[0] for f in fichiers]
+
+
+def charger_echantillon(chemin_relatif: str, config: dict, pas: int = None):
+    """Charge un echantillon en tableau (H, W, C), canaux dans l'ordre de config.yaml.
+
+    pas : index du pas de temps (-1 = le plus recent). None -> valeur de PAS_DE_TEMPS.
+    Renvoie None si l'echantillon ou un canal manque.
+    """
     racine = chercher_racine_donnees()
     if racine is None:
         return None
     dossier = racine / chemin_relatif
-    if not dossier.exists():
+    if not dossier.is_dir():
         return None
-    motifs = ["*magnetogram*", "*.jpg", "*.jpeg", "*.png", "*.fits", "*.npy"]
-    if MODALITE == "aia":
-        motifs = ["*94*", "*131*"] + motifs
-    for motif in motifs:
-        fichiers = sorted(dossier.glob(motif))
-        if fichiers:
-            return fichiers[0]
-    return None
+
+    if pas is None:
+        pas = PAS_DE_TEMPS
+    canaux = config[f"{MODALITE}_channels"]
+
+    plans = []
+    for canal in canaux:
+        fichiers = sorted(dossier.glob(f"*__{canal}.*"))
+        if not fichiers:
+            return None
+        try:
+            chemin = fichiers[pas]
+        except IndexError:
+            return None
+        img = lire_image(chemin)
+        if img is None:
+            return None
+        plans.append(img)
+
+    if len(plans) == 1:
+        return plans[0]
+
+    import cv2
+    taille = plans[0].shape[:2]
+    plans = [p if p.shape[:2] == taille else cv2.resize(p, (taille[1], taille[0])) for p in plans]
+    return np.stack(plans, axis=-1)
+
+
+def trouver_image_echantillon(chemin_relatif: str):
+    """Conserve pour compatibilite : renvoie le fichier du canal principal."""
+    racine = chercher_racine_donnees()
+    if racine is None:
+        return None
+    dossier = racine / chemin_relatif
+    if not dossier.is_dir():
+        return None
+    canal = "magnetogram" if MODALITE == "hmi" else "94"
+    fichiers = sorted(dossier.glob(f"*__{canal}.*"))
+    return fichiers[PAS_DE_TEMPS] if fichiers else None
 
 
 def lire_image(chemin: Path) -> np.ndarray:
@@ -453,36 +505,59 @@ def valider_pretraitement(modele, config, norm_stats):
     splits = pd.read_csv(SPLITS_PATH)
     fusion = preds.merge(splits[["id", "path", "y"]], on="id", how="left")
 
-    testes, accords = 0, 0
-    for _, ligne in fusion.head(20).iterrows():
-        if not isinstance(ligne.get("path"), str):
-            continue
-        chemin = trouver_image_echantillon(ligne["path"])
-        if chemin is None:
-            continue
-        img = lire_image(chemin)
-        x = pretraiter(img, norm_stats, config)
-        with torch.no_grad():
-            proba = torch.sigmoid(modele(x).reshape(-1)[0]).item()
-        ecart = abs(proba - ligne["prob"])
-        testes += 1
-        if ecart < 0.02:
-            accords += 1
-        if testes <= 3:
-            marque = "OK " if ecart < 0.02 else "ECART"
-            print(f"  [{marque}] {ligne['id'][:32]} : attendu {ligne['prob']:.4f}, obtenu {proba:.4f} (ecart {ecart:.4f})")
-        if testes >= 5:
-            break
+    echantillons = [l for _, l in fusion.head(40).iterrows() if isinstance(l.get("path"), str)][:5]
+    if not echantillons:
+        print("  [!] aucun echantillon exploitable")
+        return
 
-    if testes == 0:
-        print("  [!] aucune image trouvee sur disque -- verifie RACINE_DONNEES")
-    elif accords == testes:
-        ok(f"pretraitement VALIDE : {accords}/{testes} predictions reproduites a l'identique")
+    # Combien de pas de temps dans cet echantillon ?
+    racine = chercher_racine_donnees()
+    canal_test = "magnetogram" if MODALITE == "hmi" else config[f"{MODALITE}_channels"][0]
+    horodatages = pas_de_temps_disponibles(racine / echantillons[0]["path"], canal_test)
+    print(f"  [i] {len(horodatages)} pas de temps par echantillon : {horodatages}")
+
+    # On essaie chaque pas de temps : celui qui reproduit les probabilites est le bon.
+    resultats = {}
+    for pas in range(-len(horodatages), 0) if horodatages else [-1]:
+        accords, testes, pire = 0, 0, 0.0
+        for ligne in echantillons:
+            tableau = charger_echantillon(ligne["path"], config, pas=pas)
+            if tableau is None:
+                continue
+            x = pretraiter(tableau, norm_stats, config)
+            with torch.no_grad():
+                proba = torch.sigmoid(modele(x).reshape(-1)[0]).item()
+            ecart = abs(proba - ligne["prob"])
+            testes += 1
+            pire = max(pire, ecart)
+            if ecart < 0.02:
+                accords += 1
+        if testes:
+            resultats[pas] = (accords, testes, pire)
+            etiquette = horodatages[pas] if horodatages else "?"
+            marque = "OK " if accords == testes else "   "
+            print(f"  [{marque}] pas de temps {pas:+d} ({etiquette}) : {accords}/{testes} reproduits, ecart max {pire:.4f}")
+
+    if not resultats:
+        print("  [!] aucune image lisible -- verifie le dataset")
+        return
+
+    meilleur = max(resultats.items(), key=lambda kv: (kv[1][0], -kv[1][2]))
+    pas, (accords, testes, pire) = meilleur
+
+    if accords == testes:
+        ok(f"pretraitement VALIDE avec le pas de temps {pas:+d} : {accords}/{testes} reproduits")
+        if pas != PAS_DE_TEMPS:
+            print(f"      -> mets PAS_DE_TEMPS = {pas} en haut de app.py")
     else:
-        print(f"  [ECART] seulement {accords}/{testes} reproduites")
-        print("      -> le pretraitement differe de celui de l'entrainement.")
-        print("         Regarde dans train.py / le dataloader du depot : ordre resize/normalisation,")
-        print("         echelle des valeurs (0-1 ou 0-255), et quel fichier image est lu par canal.")
+        print(f"\n  [ECART] meilleur essai : {accords}/{testes} (pas de temps {pas:+d}), ecart max {pire:.4f}")
+        print("      -> le pretraitement differe encore de celui de l'entrainement.")
+        print("         Pistes, par ordre de probabilite :")
+        print("           1. normalisation : norm_stats applique avant ou apres le resize ?")
+        print("           2. echelle : image divisee par 255 ou gardee en 0-255 ?")
+        print("           3. taille d'entree : 256 ou autre ?")
+        print("           4. les 4 pas de temps sont peut-etre empiles, pas choisis")
+        print("         Le dataloader de train.py tranche. Colle-le si besoin.")
 
 
 # ============================================================================
