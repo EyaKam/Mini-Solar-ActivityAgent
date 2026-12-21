@@ -94,6 +94,7 @@ def chercher_racine_donnees():
     racines = [Path("/kaggle/input")] if SUR_KAGGLE else []
     racines += [Path("data"), Path("."), Path("..")]
 
+    candidats = []
     for racine in racines:
         try:
             if not racine.is_dir():
@@ -106,7 +107,8 @@ def chercher_racine_donnees():
             dossier, profondeur = a_explorer.pop(0)
             try:
                 if (dossier / "training").is_dir():
-                    return dossier
+                    candidats.append(dossier)
+                    continue   # pas besoin de descendre sous un dataset trouve
                 if profondeur >= PROFONDEUR_MAX:
                     continue
                 for enfant in sorted(dossier.iterdir()):
@@ -115,7 +117,42 @@ def chercher_racine_donnees():
                         a_explorer.append((enfant, profondeur + 1))
             except (PermissionError, OSError):
                 continue
-    return None
+
+    # Un meme dossier peut etre atteint par plusieurs chemins ('.', '..', 'data') :
+    # on deduplique sur le chemin absolu resolu.
+    uniques, vus = [], set()
+    for c in candidats:
+        try:
+            cle = c.resolve()
+        except (PermissionError, OSError):
+            cle = c
+        if cle not in vus:
+            vus.add(cle)
+            uniques.append(c)
+    candidats = uniques
+
+    if not candidats:
+        return None
+
+    # SDOBenchmark est publie en deux versions : '_example' (petit extrait de
+    # demonstration) et '_full' (le vrai dataset). Prendre '_example' par erreur
+    # ferait echouer la recherche d'images sans message clair. On classe donc les
+    # candidats : d'abord ceux qui ne sont PAS un extrait, puis le plus fourni.
+    def score(chemin: Path):
+        nom = chemin.name.lower()
+        est_extrait = any(mot in nom for mot in ("example", "sample", "demo", "mini", "subset"))
+        try:
+            nb_regions = sum(1 for _ in (chemin / "training").iterdir())
+        except (PermissionError, OSError):
+            nb_regions = 0
+        return (est_extrait, -nb_regions)   # non-extrait d'abord, puis le plus gros
+
+    candidats.sort(key=score)
+    if len(candidats) > 1:
+        print(f"  [i] {len(candidats)} datasets trouves, retenu : {candidats[0].name}")
+        for autre in candidats[1:]:
+            print(f"      (ignore : {autre.name})")
+    return candidats[0]
 
 
 def chercher_poids(nom_attendu: str):
