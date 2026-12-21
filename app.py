@@ -76,6 +76,9 @@ TAILLE_IMAGE = 256
 SUR_KAGGLE = Path("/kaggle").exists()
 
 
+_racine_en_cache = []   # memoire du resultat : la recherche ne se fait qu'une fois
+
+
 def chercher_racine_donnees():
     """Trouve le dossier qui contient 'training/' -- sans que tu aies a le saisir.
 
@@ -85,6 +88,11 @@ def chercher_racine_donnees():
     """
     if RACINE_DONNEES is not None:
         return Path(RACINE_DONNEES)
+
+    # La recherche traverse l'arborescence Kaggle : on ne la refait pas a chaque appel,
+    # sinon le message d'information se repete a chaque image lue.
+    if _racine_en_cache:
+        return _racine_en_cache[0]
 
     # Les datasets Kaggle sont parfois imbriques profondement, par exemple
     # /kaggle/input/datasets/<auteur>/<dataset>/SDOBenchmark_full/training
@@ -132,6 +140,7 @@ def chercher_racine_donnees():
     candidats = uniques
 
     if not candidats:
+        _racine_en_cache.append(None)
         return None
 
     # SDOBenchmark est publie en deux versions : '_example' (petit extrait de
@@ -152,6 +161,7 @@ def chercher_racine_donnees():
         print(f"  [i] {len(candidats)} datasets trouves, retenu : {candidats[0].name}")
         for autre in candidats[1:]:
             print(f"      (ignore : {autre.name})")
+    _racine_en_cache.append(candidats[0])
     return candidats[0]
 
 
@@ -672,6 +682,17 @@ def lancer_interface():
         )
         return visuel, texte
 
+    # Gradio a renomme 'allow_flagging' en 'flagging_mode' a partir de la version 5.
+    # On regarde la signature reelle plutot que de supposer une version : le notebook
+    # Kaggle, ton PC et une future mise a jour n'ont pas forcement la meme.
+    import inspect
+    parametres = inspect.signature(gr.Interface.__init__).parameters
+    options = {}
+    if "flagging_mode" in parametres:
+        options["flagging_mode"] = "never"
+    elif "allow_flagging" in parametres:
+        options["allow_flagging"] = "never"
+
     interface = gr.Interface(
         fn=predire,
         inputs=gr.Image(type="numpy", label=f"Image solaire ({MODALITE.upper()})"),
@@ -685,7 +706,7 @@ def lancer_interface():
             "ou plus est probable dans les 24 heures, et montre par une carte Grad-CAM la zone "
             "sur laquelle il a fonde sa decision."
         ),
-        allow_flagging="never",
+        **options,
     )
     # Sur Kaggle, share=True est indispensable : il cree un lien public, seul moyen
     # d'ouvrir l'interface depuis un notebook (pense a activer Internet dans les
