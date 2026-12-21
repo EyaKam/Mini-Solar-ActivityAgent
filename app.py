@@ -86,22 +86,35 @@ def chercher_racine_donnees():
     if RACINE_DONNEES is not None:
         return Path(RACINE_DONNEES)
 
-    candidats = []
-    if SUR_KAGGLE:
-        base = Path("/kaggle/input")
-        if base.exists():
-            candidats += sorted(base.iterdir())
-            for d in sorted(base.iterdir()):
-                if d.is_dir():
-                    candidats += sorted(p for p in d.iterdir() if p.is_dir())
-    candidats += [Path("data"), Path("."), Path(".."), Path("../data")]
+    # Les datasets Kaggle sont parfois imbriques profondement, par exemple
+    # /kaggle/input/datasets/<auteur>/<dataset>/SDOBenchmark_full/training
+    # On descend donc en largeur jusqu'a PROFONDEUR_MAX niveaux, en elaguant les
+    # dossiers de donnees (qui contiennent des milliers d'images) pour rester rapide.
+    PROFONDEUR_MAX = 7
+    racines = [Path("/kaggle/input")] if SUR_KAGGLE else []
+    racines += [Path("data"), Path("."), Path("..")]
 
-    for c in candidats:
+    for racine in racines:
         try:
-            if c.is_dir() and (c / "training").is_dir():
-                return c
+            if not racine.is_dir():
+                continue
         except (PermissionError, OSError):
             continue
+
+        a_explorer = [(racine, 0)]
+        while a_explorer:
+            dossier, profondeur = a_explorer.pop(0)
+            try:
+                if (dossier / "training").is_dir():
+                    return dossier
+                if profondeur >= PROFONDEUR_MAX:
+                    continue
+                for enfant in sorted(dossier.iterdir()):
+                    # on n'entre pas dans les dossiers d'echantillons (noms numeriques)
+                    if enfant.is_dir() and not enfant.name.isdigit():
+                        a_explorer.append((enfant, profondeur + 1))
+            except (PermissionError, OSError):
+                continue
     return None
 
 
