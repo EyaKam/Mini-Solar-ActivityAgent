@@ -155,47 +155,72 @@ def chercher_racine_donnees():
     return candidats[0]
 
 
+# ATTENTION : jamais de rglob() sous /kaggle/input. Le dataset SDOBenchmark contient
+# plus de 1000 regions x des dizaines d'images chacune : un parcours recursif complet
+# prend plusieurs minutes et donne l'impression que le notebook est bloque.
+# On balaie donc en largeur, avec une profondeur bornee, en elaguant les dossiers
+# d'echantillons (noms numeriques ou horodates).
+
+def _balayer_pt(racine: Path, profondeur_max: int = 3, limite: int = 200):
+    """Liste les .pt sous racine, sans descendre dans les dossiers d'images."""
+    trouves, a_explorer = [], [(racine, 0)]
+    while a_explorer and len(trouves) < limite:
+        dossier, prof = a_explorer.pop(0)
+        try:
+            for e in sorted(dossier.iterdir()):
+                if e.is_file() and e.suffix == ".pt":
+                    trouves.append(e)
+                elif e.is_dir() and prof < profondeur_max:
+                    nom = e.name
+                    if nom.isdigit() or nom[:4].isdigit() or nom in ("training", "test"):
+                        continue          # dossiers de donnees : rien a y chercher
+                    a_explorer.append((e, prof + 1))
+        except (PermissionError, OSError):
+            continue
+    return trouves
+
+
+def zones_de_recherche():
+    zones = [Path("weights"), Path("models"), Path("models-hmi"), Path(".")]
+    if SUR_KAGGLE:
+        zones += [Path("/kaggle/working/weights"), Path("/kaggle/working")]
+        base = Path("/kaggle/input")
+        try:
+            if base.exists():
+                zones += [d for d in sorted(base.iterdir()) if d.is_dir()]
+        except (PermissionError, OSError):
+            pass
+    return zones
+
+
 def chercher_poids(nom_attendu: str):
     """Trouve le fichier .pt du modele, ou qu'il soit (weights/, Kaggle dataset, ...)."""
     if DOSSIER_POIDS is not None:
         direct = Path(DOSSIER_POIDS) / f"{nom_attendu}.pt"
         return direct if direct.exists() else None
 
-    zones = [Path("weights"), Path("models"), Path("models-hmi"), Path(".")]
-    if SUR_KAGGLE:
-        base = Path("/kaggle/input")
-        if base.exists():
-            zones += [d for d in sorted(base.iterdir()) if d.is_dir()]
-        zones += [Path("/kaggle/working/weights"), Path("/kaggle/working")]
-
-    for zone in zones:
+    for zone in zones_de_recherche():
         try:
             if not zone.is_dir():
                 continue
             exact = zone / f"{nom_attendu}.pt"
             if exact.exists():
                 return exact
-            trouves = list(zone.rglob(f"{nom_attendu}.pt"))
-            if trouves:
-                return trouves[0]
+            for p in _balayer_pt(zone):
+                if p.name == f"{nom_attendu}.pt":
+                    return p
         except (PermissionError, OSError):
             continue
     return None
 
 
 def lister_poids_disponibles():
-    """Liste tous les .pt visibles, pour aider quand le bon n'est pas trouve."""
+    """Liste les .pt visibles, pour aider quand le bon n'est pas trouve."""
     vus = []
-    zones = [Path("weights"), Path("models"), Path(".")]
-    if SUR_KAGGLE:
-        base = Path("/kaggle/input")
-        if base.exists():
-            zones += [d for d in sorted(base.iterdir()) if d.is_dir()]
-        zones.append(Path("/kaggle/working"))
-    for zone in zones:
+    for zone in zones_de_recherche():
         try:
             if zone.is_dir():
-                vus += [str(p) for p in zone.rglob("*.pt")][:10]
+                vus += [str(p) for p in _balayer_pt(zone, limite=10)]
         except (PermissionError, OSError):
             continue
     return sorted(set(vus))[:15]
@@ -257,8 +282,53 @@ def lire_seuil_optimal():
     return float(ligne["threshold"].iloc[0]), float(ligne["TSS"].iloc[0])
 
 
+def importer_build_model():
+    """Trouve build_model ou qu'il soit, sans supposer le nom du fichier.
+
+    Sur le Drive le fichier s'appelle cnn.py, mais dans le depot il peut porter
+    un autre nom (models.py, nets.py, hmi_cnn.py...). Plutot que de coder un chemin
+    en dur, on cherche la fonction dans les modules Python du projet.
+    """
+    import importlib
+
+    # 1. les emplacements les plus probables
+    for module in ("src.models.cnn", "src.cnn", "src.models.model", "src.models.models",
+                   "src.model", "src.nets", "src.network", "models.cnn", "cnn", "model"):
+        try:
+            mod = importlib.import_module(module)
+            if hasattr(mod, "build_model"):
+                print(f"  [i] build_model importe depuis {module}")
+                return mod.build_model
+        except ImportError:
+            continue
+
+    # 2. sinon, on fouille les fichiers .py du projet
+    import importlib.util
+    for chemin in sorted(Path(".").rglob("*.py")):
+        if ".git" in chemin.parts or chemin.name == "app.py":
+            continue
+        try:
+            if "def build_model" not in chemin.read_text(encoding="utf-8", errors="ignore"):
+                continue
+            spec = importlib.util.spec_from_file_location(chemin.stem, chemin)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if hasattr(mod, "build_model"):
+                print(f"  [i] build_model trouve dans {chemin}")
+                return mod.build_model
+        except Exception:
+            continue
+
+    echec(
+        "fonction build_model introuvable",
+        "elle definit les architectures (SmallCNN, ResNet18Classifier).\n"
+        "          Cherche-la avec :  grep -rl 'def build_model' --include='*.py' .\n"
+        "          Au pire, recupere cnn.py depuis le Drive (dossier models-aia/).",
+    )
+
+
 def construire_modele(config):
-    from src.cnn import build_model
+    build_model = importer_build_model()
     arch, _ = CATALOGUE[MODELE]
     modele = build_model(MODALITE, config, arch=arch, pretrained=False)
 
