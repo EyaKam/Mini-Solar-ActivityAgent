@@ -7,11 +7,14 @@ Change ONE option at a time and compare with the control (first command).
     4 time steps   python src/train_v2.py --all-folds --steps 4
     flare strength python src/train_v2.py --all-folds --target aux
     more AIA       python src/train_v2.py --all-folds --aia 94 131 171 193 211
+    CNN + GRU      python src/train_v2.py --all-folds --arch gru
     compare        python src/compare_v2.py
 
 Inputs
     --steps 1   the last image only (what every model used until now)
     --steps 4   last image, then the change since 12 h, 5 h and 1 h 30 before it
+    --arch gru     one small CNN reads each of the 4 images (oldest to newest, not differences), then a GRU
+                   follows how they change. Implies --steps 4. The default, --arch cnn, stacks everything.
     --target aux   second output that predicts log10(peak flux). The flare probability still comes from
                    the yes/no output, so scores are computed exactly as before.
 
@@ -155,7 +158,8 @@ def channel_stats(cache_dir: str, channel: str, size: int, train_rows: np.ndarra
 # ----------------------------------------------------------------- loading ----
 class CachedDataset(Dataset):
     def __init__(self, table: pd.DataFrame, rows: np.ndarray, channels: list, stats: dict, size: int,
-                 cache_dir: str, steps: int, augment: bool, flux_stats: tuple):
+                 cache_dir: str, steps: int, augment: bool, flux_stats: tuple, sequence: bool = False):
+        self.sequence = sequence                         # True: images in time order instead of differences
         self.rows, self.channels, self.stats, self.size = rows, channels, stats, size
         self.cache_dir, self.steps, self.augment = cache_dir, steps, augment
         self.ids = table.id.to_numpy()[rows]
@@ -191,6 +195,9 @@ class CachedDataset(Dataset):
             def read(k: int) -> np.ndarray:
                 return (self._data[c][row, frames[k]].astype(np.float32) / 255.0 - mean) / std
 
+            if self.sequence:
+                planes += [read(k) for k in range(len(SLOTS))]
+                continue
             last = read(len(SLOTS) - 1)
             planes.append(last)
             if self.steps == 4:
@@ -206,7 +213,29 @@ def log_flux(flux: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- training ----
-def build_model(in_channels: int, target: str, width: int) -> nn.Module:
+class CnnGru(nn.Module):
+    """The same small CNN on every time step, then a GRU over the 4 vectors (oldest first)."""
+
+    def __init__(self, in_channels: int, width: int, n_outputs: int, hidden: int = 128):
+        super().__init__()
+        self.in_channels = in_channels
+        self.frame = SmallCNN(in_channels=in_channels, width=width)
+        self.frame.head = nn.Identity()
+        self.gru = nn.GRU(16 * width, hidden, batch_first=True)
+        self.head = nn.Sequential(nn.Dropout(0.3), nn.Linear(hidden, n_outputs))
+
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        # x is (batch, channels * steps, H, W) with all the steps of a channel together
+        batch, _, height, width = x.shape
+        frames = x.view(batch, self.in_channels, -1, height, width).transpose(1, 2)    # (batch, steps, channels, H, W)
+        vectors = self.frame.encode(frames.reshape(-1, self.in_channels, height, width))
+        _, last_state = self.gru(vectors.view(batch, frames.shape[1], -1))
+        return last_state[-1]
+
+
+def build_model(in_channels: int, target: str, width: int, arch: str = "cnn") -> nn.Module:
+    if arch == "gru":                                    # in_channels is per time step
+        return CnnGru(in_channels, width, 2 if target == "aux" else 1)
     model = SmallCNN(in_channels=in_channels, width=width)
     if target == "aux":
         model.head = nn.Sequential(nn.Dropout(0.3), nn.Linear(16 * width, 2))
@@ -240,20 +269,22 @@ def run_fold(table: pd.DataFrame, fold: int, channels: list, args, config: dict,
     flux_stats = (train_flux.mean(), train_flux.std() + 1e-8)
 
     def loader(rows, train: bool) -> DataLoader:
-        dataset = CachedDataset(table, rows, channels, stats, args.size, args.cache_dir, args.steps, train, flux_stats)
+        dataset = CachedDataset(table, rows, channels, stats, args.size, args.cache_dir, args.steps, train, flux_stats,
+                                sequence=args.arch == "gru")
         return DataLoader(dataset, batch_size=args.batch_size, shuffle=train, num_workers=args.num_workers,
                           pin_memory=device == "cuda", persistent_workers=args.num_workers > 0)
 
     train_loader, val_loader = loader(train_rows, True), loader(val_rows, False)
     y_train, y_val = table.y.to_numpy()[train_rows], table.y.to_numpy()[val_rows]
     n_pos, n_neg = int(y_train.sum()), int(len(y_train) - y_train.sum())
-    model = build_model(len(channels) * args.steps, args.target, args.width).to(device)
+    in_channels = len(channels) if args.arch == "gru" else len(channels) * args.steps
+    model = build_model(in_channels, args.target, args.width, args.arch).to(device)
     bce = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(n_neg / max(n_pos, 1), device=device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     scaler = torch.amp.GradScaler(device, enabled=device == "cuda")
     print(f"\n=== {args.tag} | fold {fold} left out | train {len(train_rows)} ({n_pos} positives) | "
-          f"validation {len(val_rows)} ({int(y_val.sum())}) | {len(channels) * args.steps} input planes | {device} ===",
+          f"validation {len(val_rows)} ({int(y_val.sum())}) | {len(channels) * args.steps} input planes | {args.arch} | {device} ===",
           flush=True)
 
     for epoch in range(1, args.epochs + 1):
@@ -292,6 +323,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Small CNN with time steps, flux target and extra AIA channels.")
     parser.add_argument("--input", choices=["aia", "hmi", "both"], default="both")
     parser.add_argument("--steps", type=int, choices=[1, 4], default=1)
+    parser.add_argument("--arch", choices=["cnn", "gru"], default="cnn")
     parser.add_argument("--target", choices=["binary", "aux"], default="binary")
     parser.add_argument("--flux-weight", type=float, default=0.5, help="weight of the flux error with --target aux")
     parser.add_argument("--aia", nargs="+", default=None, help="AIA channels (default: aia_channels of the config)")
@@ -317,10 +349,12 @@ def main() -> None:
     config = load_config(args.config)
     aia = [str(c) for c in (args.aia or config["aia_channels"])]
     channels = {"aia": aia, "hmi": [MAGNETOGRAM], "both": [MAGNETOGRAM] + aia}[args.input]
+    if args.arch == "gru":
+        args.steps = 4
     args.batch_size = args.batch_size or int(config["batch_size"])
     args.num_workers = int(config["num_workers"]) if args.num_workers is None else args.num_workers
     if args.tag is None:
-        args.tag = f"v2_{args.input}_t{args.steps}_{args.target}"
+        args.tag = f"v2_{args.input}_t{args.steps}_{args.target}" + ("_gru" if args.arch == "gru" else "")
         if args.input != "hmi":
             args.tag += "_" + "-".join(aia)
         args.tag += f"_s{args.size}" + ("_limit" if args.limit else "")

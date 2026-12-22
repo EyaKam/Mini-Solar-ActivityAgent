@@ -16,8 +16,23 @@ Aucun réentraînement ; le jeu de test n'a pas été noté.
    les plus extrêmes, avec le modèle B sur un pli. Le plan demandait aussi les fausses alarmes et les ratés.
    La phrase « le modèle a appris la bonne physique » n'est pas établie pour l'instant.
    Script : `src/gradcam_gallery.py` (à lancer sur Kaggle).
-5. **« Le problème n'est pas le volume / l'architecture ».** Toutes les images n'ont pas été utilisées :
-   les modèles ne lisent que le dernier des 4 pas de temps et 2 canaux AIA. Expériences : `src/train_v2.py`.
+5. **Pas de temps, intensité, canaux AIA : testés (22 déc., `src/train_v2.py`, 5 plis).** Les modèles
+   précédents ne lisaient que le dernier des 4 pas de temps et 2 canaux AIA. TSS moyen (contrôle 0,619) :
+   4 pas de temps 0,622 ; intensité en second objectif 0,620 ; canaux 171, 193, 211 en plus 0,605.
+   Aucun n'atteint le gain de +0,03 fixé à l'avance. Une seule graine et une seule forme de chaque idée :
+   cela ne prouve pas que ces informations sont inutiles. Le meilleur reste la moyenne à 0,633.
+
+6. **Historique des éruptions (NOAA GOES) : gain modeste (22 déc., `src/flare_history.py`).** Ajouté à AIA + HMI,
+   le TSS moyen passe de 0,633 à **0,664** (seuil des autres plis : 0,604 à 0,638 ; AUC 0,879 à 0,892).
+   La règle de +0,03 est atteinte de justesse (+0,031), mieux sur 3 plis sur 5, intervalle 95 %
+   [−0,017 ; +0,078] : à présenter comme prometteur, pas comme démontré. L'historique seul fait 0,601.
+   La liste est incomplète (environ un tiers des éruptions M/X n'ont pas de numéro de région) et s'arrête fin
+   juin 2017. Seules les éruptions terminées avant la dernière image sont utilisées.
+
+7. **Même test avec une liste plus complète (NOAA + « SSW Latest Events » du HEK).** Régions connues : 94 % des
+   éruptions M/X (contre 71 %). TSS **0,667** (seuil des autres plis 0,638 ; AUC 0,891), soit +0,034 sur 0,633,
+   mieux sur les 5 plis ; intervalle 95 % [−0,017 ; +0,084]. NOAA seul : 0,664 ; HEK seul : 0,662. Le gain est
+   stable d'une liste à l'autre, mais reste petit. Variables, plis et règle inchangés.
 
 ## À vérifier avec Amal
 
@@ -30,4 +45,4 @@ Aucun réentraînement ; le jeu de test n'a pas été noté.
 ## Reste ouvert
 
 - La démo utilise le modèle B (0,564), pas la moyenne (0,633). La changer demande les poids AIA et trois
-  images en entrée au lieu d'une ; mieux vaut attendre le résultat des expériences v2.
+  images en entrée au lieu d'une.
