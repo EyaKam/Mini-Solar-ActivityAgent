@@ -4,7 +4,7 @@ What it does
     1. reads the shared loader (src/data/dataset.py); the model only uses batch["hmi"],
     2. trains a small CNN from scratch on every fold except `--val-fold`,
     3. after each epoch, scores the held-out fold with the SAME formulas as src/eval.py,
-    4. keeps the best epoch (or the last one, see --select) and writes its predictions to
+    4. keeps the last epoch (or the best one, see --select) and writes its predictions to
            results/preds/hmi_cnn_fold<k>_validation.csv      columns: id, prob
        (fold 0 is the official validation; folds 1 to 4 are the out-of-fold predictions for fusion).
     The test set stays closed unless --with-test is given (end of the project only).
@@ -156,8 +156,8 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--width", type=int, default=16, help="channels of the first block (doubles at each block)")
-    parser.add_argument("--select", choices=["best", "last"], default="best",
-                        help="best: epoch with the highest validation TSS; last: always the last epoch (no peeking)")
+    parser.add_argument("--select", choices=["best", "last"], default="last",
+                        help="last (default): always the last epoch; best: epoch with the highest validation TSS (optimistic)")
     parser.add_argument("--num-workers", type=int, default=None, help="override num_workers of the config (0 = no worker processes)")
     parser.add_argument("--models-dir", default="models")
     parser.add_argument("--with-test", action="store_true", help="also write test predictions (end of project only)")
