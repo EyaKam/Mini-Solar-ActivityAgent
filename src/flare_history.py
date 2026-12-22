@@ -130,6 +130,7 @@ def main() -> None:
     parser.add_argument("--source", choices=["both", "noaa", "hek"], default="both")
     parser.add_argument("--extra", default=None, help="prediction name without _fold<k>, e.g. a train_v2.py tag")
     parser.add_argument("--extra-dir", default="results/preds")
+    parser.add_argument("--measures", default=None, help="CSV written by src/magnetic_features.py")
     args = parser.parse_args()
     source = args.source
     splits = pd.read_csv("results/splits.csv", dtype={"id": str}).set_index("id")
@@ -206,6 +207,21 @@ def main() -> None:
               f"folds {s.TSS.round(3).tolist()}")
         print(f"the extra model changes 'images + flare history' by {s.TSS.mean() - before:+.3f}")
 
+    measured = None
+    if args.measures:
+        table_m = pd.read_csv(args.measures, dtype={"id": str}).set_index("id").drop(columns="images_found")
+        assert data.index.isin(table_m.index).all(), f"{args.measures} does not cover all samples"
+        data = data.join(table_m)                        # by_fold reads `data`, so it sees the new columns
+        extra = list(table_m.columns)
+        for name, columns in {"measurements only": extra,
+                              "images + measurements": ["l_aia", "l_hmi"] + extra,
+                              "+ history + measurements": ["l_aia", "l_hmi"] + cols + extra}.items():
+            runs[name] = by_fold(columns)
+            s = score(runs[name])
+            print(f"{name:26s} TSS {s.TSS.mean():.3f}  blind {s['TSS blind'].mean():.3f}  AUC {s.AUC.mean():.3f}  "
+                  f"folds {s.TSS.round(3).tolist()}")
+        measured = score(runs["+ history + measurements"]).TSS - score(runs["images + flare history"]).TSS
+
     # 95% interval of the gain, redrawing whole active regions inside each fold
     base, new = runs["current best (average)"], runs["images + flare history"]
     rng = np.random.default_rng(0)
@@ -226,6 +242,9 @@ def main() -> None:
     low, high = np.percentile(gains, [2.5, 97.5])
     print(f"\ngain over current best: {gain:+.3f}, 95% interval [{low:+.3f}, {high:+.3f}] -> "
           f"{'KEEP' if gain >= MIN_GAIN else 'not kept (rule: at least +0.03)'}")
+    if measured is not None:
+        print(f"measurements on top of history: {measured.mean():+.3f} (better on {int((measured > 0).sum())}/5 folds) -> "
+              f"{'KEEP' if measured.mean() >= MIN_GAIN else 'not kept (rule: at least +0.03)'}")
 
 
 if __name__ == "__main__":
