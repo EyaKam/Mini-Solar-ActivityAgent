@@ -34,6 +34,12 @@ Aucun réentraînement ; le jeu de test n'a pas été noté.
    mieux sur les 5 plis ; intervalle 95 % [−0,017 ; +0,084]. NOAA seul : 0,664 ; HEK seul : 0,662. Le gain est
    stable d'une liste à l'autre, mais reste petit. Variables, plis et règle inchangés.
 
+8. **CNN + GRU** (le même petit CNN lit chacune des 4 images, puis un GRU suit leur évolution) : TSS **0,646**
+   (seuil des autres plis 0,618 ; AUC 0,885), contre 0,619 pour le témoin : +0,026, mieux sur les 5 plis, mais
+   sous la règle de +0,03, donc non retenu. Avec l'historique des éruptions : 0,666 au lieu de 0,667.
+9. **Mesures magnétiques** ajoutées au modèle avec historique : 0,656 au lieu de 0,667, non retenu.
+10. L'essai combiné (4 instants et 5 longueurs d'onde AIA à la fois) n'a pas de résultats pour l'instant.
+
 ## À vérifier avec Amal
 
 - **Modèle A** : `src/hmi_cnn.py` gardait par défaut la meilleure époque sur la validation, contrairement à
