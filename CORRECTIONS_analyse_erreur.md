@@ -38,7 +38,8 @@ Aucun réentraînement ; le jeu de test n'a pas été noté.
    (seuil des autres plis 0,618 ; AUC 0,885), contre 0,619 pour le témoin : +0,026, mieux sur les 5 plis, mais
    sous la règle de +0,03, donc non retenu. Avec l'historique des éruptions : 0,666 au lieu de 0,667.
 9. **Mesures magnétiques** ajoutées au modèle avec historique : 0,656 au lieu de 0,667, non retenu.
-10. L'essai combiné (4 instants et 5 longueurs d'onde AIA à la fois) n'a pas de résultats pour l'instant.
+10. **Essai combiné** (4 instants et 5 longueurs d'onde AIA à la fois, 24 déc.) : TSS **0,614** (seuil des autres
+    plis 0,593), contre 0,619 pour le témoin : non retenu. Avec l'historique des éruptions : 0,658 au lieu de 0,667.
 
 ## À vérifier avec Amal
 
