@@ -209,7 +209,7 @@ def main() -> None:
 
     measured = None
     if args.measures:
-        table_m = pd.read_csv(args.measures, dtype={"id": str}).set_index("id").drop(columns="images_found")
+        table_m = pd.read_csv(args.measures, dtype={"id": str}).set_index("id").drop(columns="images_found", errors="ignore")
         assert data.index.isin(table_m.index).all(), f"{args.measures} does not cover all samples"
         data = data.join(table_m)                        # by_fold reads `data`, so it sees the new columns
         extra = list(table_m.columns)

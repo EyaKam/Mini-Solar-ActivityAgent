@@ -41,6 +41,10 @@ Aucun réentraînement ; le jeu de test n'a pas été noté.
 10. **Essai combiné** (4 instants et 5 longueurs d'onde AIA à la fois, 24 déc.) : TSS **0,614** (seuil des autres
     plis 0,593), contre 0,619 pour le témoin : non retenu. Avec l'historique des éruptions : 0,658 au lieu de 0,667.
 
+11. **Paramètres SHARP** (JSOC, champ magnétique complet, 25 déc., `src/sharp_features.py`) : 18 paramètres et leur
+    évolution sur 24 h, trouvés pour 92 % des échantillons. Seuls : TSS 0,558. Images + SHARP : 0,652 (contre 0,633).
+    Avec l'historique des éruptions : 0,658 au lieu de 0,667, non retenu.
+
 ## À vérifier avec Amal
 
 - **Modèle A** : `src/hmi_cnn.py` gardait par défaut la meilleure époque sur la validation, contrairement à
